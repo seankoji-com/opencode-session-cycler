@@ -31,6 +31,7 @@ async function makeHarness(
     kv?: Record<string, unknown>
     /** Omit the slots API entirely (simulates an older host). */
     omitSlots?: boolean
+    failRegistration?: boolean
   } = {},
   options?: Parameters<typeof plugin.tui>[1],
 ) {
@@ -112,6 +113,7 @@ async function makeHarness(
       ? undefined
       : {
           register(registration: (typeof slotRegistrations)[number]) {
+            if (init.failRegistration) throw new Error("slot unavailable")
             slotRegistrations.push(registration)
             return `${registration.order ?? 0}:test`
           },
@@ -396,6 +398,13 @@ describe("sidebar widget", () => {
     expect(h.toasts.at(-1)).toBe("Sessions hidden")
   })
 
+  test("a failed sidebar registration leaves navigation available", async () => {
+    const h = await makeHarness({ failRegistration: true, sessions: [s("a", 1)] })
+    h.run("next")
+    await flush()
+    expect(h.navigations).toHaveLength(1)
+  })
+
   test("missing slots API degrades to a toast, keybinds still work", async () => {
     const h = await makeHarness({ omitSlots: true, sessions: [s("a", 2), s("b", 1)] })
     expect(h.slotRegistrations).toHaveLength(0)
@@ -458,23 +467,23 @@ describe("sidebar widget", () => {
   })
 })
 
-describe("sidebar rendering", () => {
-  type FakeEl = { $$el: true; type: unknown; props: Record<string, unknown> }
-  const isFakeEl = (v: unknown): v is FakeEl =>
-    typeof v === "object" && v !== null && (v as FakeEl).$$el === true
+type FakeEl = { $$el: true; type: unknown; props: Record<string, unknown> }
+const isFakeEl = (v: unknown): v is FakeEl =>
+  typeof v === "object" && v !== null && (v as FakeEl).$$el === true
 
-  /** Every string in the rendered tree, in document order. */
-  const allStrings = (node: unknown): string[] => {
-    const out: string[] = []
-    const walk = (n: unknown) => {
-      if (typeof n === "string") return void out.push(n)
-      if (Array.isArray(n)) return n.forEach(walk)
-      if (isFakeEl(n)) walk(n.props.children)
-    }
-    walk(node)
-    return out
+/** Every string in the rendered tree, in document order. */
+const allStrings = (node: unknown): string[] => {
+  const out: string[] = []
+  const walk = (n: unknown) => {
+    if (typeof n === "string") return void out.push(n)
+    if (Array.isArray(n)) return n.forEach(walk)
+    if (isFakeEl(n)) walk(n.props.children)
   }
+  walk(node)
+  return out
+}
 
+describe("sidebar rendering", () => {
   /** Intrinsic <text> elements carrying a direct string child. */
   const textEls = (node: unknown): Array<FakeEl & { props: { children: string; fg?: unknown } }> => {
     const out: Array<FakeEl & { props: { children: string; fg?: unknown } }> = []
@@ -615,7 +624,7 @@ async function makeHarnessV2(
   const state = {
     sessions: init.sessions ?? [],
     route: init.route ?? ({ type: "home" } as RouteV2),
-    statuses: {} as Record<string, "idle" | "running">,
+    statuses: {} as Record<string, "idle" | "running" | "unknown">,
     messages: {} as Record<string, Array<{ id: string; type: string; time: { created: number }; text?: string; content?: unknown[]; error?: unknown }>>,
     collapsed: init.collapsed ?? false,
     theme: init.legacyTheme
@@ -994,20 +1003,6 @@ describe("OpenCode 2.x (V2) sidebar widget & events", () => {
 })
 
 describe("OpenCode 2.x (V2) sidebar rendering", () => {
-  const isFakeEl = (v: unknown): v is { $$el: true; type: unknown; props: Record<string, unknown> } =>
-    typeof v === "object" && v !== null && (v as { $$el?: boolean }).$$el === true
-
-  const allStrings = (node: unknown): string[] => {
-    const out: string[] = []
-    const walk = (n: unknown) => {
-      if (typeof n === "string") return void out.push(n)
-      if (Array.isArray(n)) return n.forEach(walk)
-      if (isFakeEl(n)) walk(n.props.children)
-    }
-    walk(node)
-    return out
-  }
-
   const textEls = (node: unknown): Array<{ $$el: true; type: unknown; props: { children: string; fg?: unknown } }> => {
     const out: Array<{ $$el: true; type: unknown; props: { children: string; fg?: unknown } }> = []
     const walk = (n: unknown) => {
@@ -1048,6 +1043,7 @@ describe("OpenCode 2.x (V2) sidebar rendering", () => {
       ],
     })
     h.state.statuses["busy"] = "running"
+    h.state.statuses["calm"] = "unknown"
     h.state.messages["errored"] = [{ id: "e1", type: "assistant", time: { created: 1 }, error: { name: "ApiError" } }]
 
     await mountViewV2(h)
@@ -1172,3 +1168,89 @@ describe("OpenCode 2.x (V2) sidebar rendering", () => {
     expect(strings).toContain(rowString("✅", "empty-sess", ""))
   })
 })
+
+async function sidebarRace(version: 1 | 2) {
+  const sessions = [s("seed", 1)]
+  const h = version === 1 ? await makeHarness({ sessions }) : await makeHarnessV2({ sessions })
+  const view = () => allStrings("context" in h
+    ? sidebarSlotV2(h)!({ sessionID: undefined })
+    : sidebarSlot(h)!({}, { session_id: undefined }))
+  const session = "context" in h ? h.context.client.session : h.client.session
+  const pending: Array<{ resolve: (value: unknown) => void; reject: (reason: Error) => void }> = []
+  const intercept = () => {
+    ;(session as { list: () => Promise<unknown> }).list = function () {
+      if (this !== session) throw new Error("lost session receiver")
+      return new Promise<unknown>((resolve, reject) => pending.push({ resolve, reject }))
+    }
+  }
+  const refresh = async () => {
+    const count = pending.length
+    h.emit("session.created")
+    await settleDebounce()
+    expect(pending).toHaveLength(count + 1)
+    return pending[count]!
+  }
+  return { view, intercept, pending, refresh }
+}
+
+for (const version of [1, 2] as const) {
+  describe(`V${version} sidebar ordering`, () => {
+    test("a late cold fetch cannot overwrite the first event, including on remount", async () => {
+      const h = await sidebarRace(version)
+      h.intercept()
+      h.view()
+      expect(h.pending).toHaveLength(1)
+      const newer = await h.refresh()
+      newer.resolve({ data: [s("fresh", 2)] })
+      await flush()
+      const rows = h.view()
+      expect(rows).toContain("Sessions (1)")
+      expect(rows.join(" ")).toContain("title-fres")
+      h.pending[0]!.resolve({ data: [s("old", 1)] })
+      await flush()
+      expect(h.view()).toEqual(rows)
+      expect(h.pending).toHaveLength(2)
+    })
+
+    test("a failed latest refresh keeps committed rows and a later empty list wins", async () => {
+      const h = await sidebarRace(version)
+      h.view()
+      await flush()
+      const seed = h.view()
+      expect(seed.join(" ")).toContain("title-seed")
+      h.intercept()
+      const older = await h.refresh()
+      const newer = await h.refresh()
+      newer.reject(new Error("offline"))
+      await flush()
+      expect(h.view()).toEqual(seed)
+      older.resolve({ data: [s("old", 2)] })
+      await flush()
+      expect(h.view()).toEqual(seed)
+      const stale = await h.refresh()
+      const empty = await h.refresh()
+      empty.resolve({ data: [] })
+      await flush()
+      expect(h.view()).toContain("Sessions (0)")
+      stale.resolve({ data: [s("old", 2)] })
+      await flush()
+      expect(h.view()).toContain("no sessions")
+    })
+
+    test("a resolved SDK error preserves the list until recovery", async () => {
+      const h = await sidebarRace(version)
+      h.view()
+      await flush()
+      const seed = h.view()
+      h.intercept()
+      const failed = await h.refresh()
+      failed.resolve({ error: { message: "offline" } })
+      await flush()
+      expect(h.view()).toEqual(seed)
+      const recovered = await h.refresh()
+      recovered.resolve({ data: [s("new", 2)] })
+      await flush()
+      expect(h.view().join(" ")).toContain("title-new")
+    })
+  })
+}

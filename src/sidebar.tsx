@@ -13,7 +13,7 @@ import type { Plugin } from "@opencode/plugin/tui"
 import type { RGBA } from "@opentui/core"
 import { createMemo, createSignal, For, Show, type Accessor } from "solid-js"
 import { cycleList, type CyclerSession } from "./cycle"
-import { KV_COLLAPSED_KEY, buildRows, createDebouncer, headerLabel, type PreviewMessage, type SidebarRow } from "./widget"
+import { KV_COLLAPSED_KEY, buildRows, createDebouncer, createSessionLoader, headerLabel, type PreviewMessage, type SidebarRow } from "./widget"
 
 /** Render priority among sidebar_content contributors (after common packs). */
 export const SIDEBAR_ORDER = 600
@@ -83,14 +83,7 @@ function createSidebarData(api: TuiPluginApi): SidebarData {
   const [sessions, setSessions] = createSignal<CyclerSession[]>([])
   const refetch = createDebouncer(REFETCH_DEBOUNCE_MS)
 
-  const fetchList = async () => {
-    try {
-      const res = await api.client.session.list()
-      setSessions((res.data ?? []) as CyclerSession[])
-    } catch {
-      // Server hiccup (e.g. restarting): keep showing what we have.
-    }
-  }
+  const fetchList = createSessionLoader(() => api.client.session.list(), setSessions)
 
   let started = false
   return {
@@ -110,14 +103,7 @@ export function createSidebarDataV2(context: Plugin.Context): SidebarData {
   const [sessions, setSessions] = createSignal<CyclerSession[]>([])
   const refetch = createDebouncer(REFETCH_DEBOUNCE_MS)
 
-  const fetchList = async () => {
-    try {
-      const res = await context.client.session.list()
-      setSessions((res.data ?? []) as CyclerSession[])
-    } catch {
-      // Server hiccup (e.g. restarting): keep showing what we have.
-    }
-  }
+  const fetchList = createSessionLoader(() => context.client.session.list(), setSessions)
 
   let started = false
   return {

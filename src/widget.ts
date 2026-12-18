@@ -215,3 +215,26 @@ export function createDebouncer(
     },
   }
 }
+
+/**
+ * One loader per sidebar store, shared by the initial fetch and event refreshes.
+ * Starting a request supersedes older ones even if the new request fails.
+ */
+export function createSessionLoader(
+  load: () => Promise<{ data?: unknown; error?: unknown }>,
+  commit: (sessions: CyclerSession[]) => void,
+) {
+  let latest = 0
+  return async () => {
+    const request = ++latest
+    let response
+    try {
+      response = await load()
+    } catch {
+      return
+    }
+    if (request === latest && response?.error == null && Array.isArray(response?.data)) {
+      commit(response.data)
+    }
+  }
+}

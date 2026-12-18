@@ -5,6 +5,7 @@ import {
   buildRows,
   cell,
   createDebouncer,
+  createSessionLoader,
   headerLabel,
   isFailedMessage,
   messageText,
@@ -306,5 +307,40 @@ describe("createDebouncer", () => {
 describe("kv key", () => {
   test("stable identifier", () => {
     expect(KV_COLLAPSED_KEY).toBe("sidebar.collapsed")
+  })
+})
+
+describe("session loader", () => {
+  test("a stale rejection cannot invalidate a newer request", async () => {
+    const pending: Array<{ resolve: (value: { data: CyclerSession[] }) => void; reject: (error: Error) => void }> = []
+    const commits: CyclerSession[][] = []
+    const refresh = createSessionLoader(
+      () => new Promise<{ data: CyclerSession[] }>((resolve, reject) => pending.push({ resolve, reject })),
+      (rows) => commits.push(rows),
+    )
+    const a = refresh()
+    const b = refresh()
+    const c = refresh()
+    pending[1]!.reject(new Error("offline"))
+    await b
+    pending[2]!.resolve({ data: [s("fresh", 3)] })
+    await c
+    pending[0]!.resolve({ data: [s("old", 1)] })
+    await a
+    expect(commits).toEqual([[s("fresh", 3)]])
+  })
+
+  test("only an error-free array replaces the current list", async () => {
+    const commits: CyclerSession[][] = []
+    let response: { data?: unknown; error?: unknown } = {}
+    const refresh = createSessionLoader(async () => response, (rows) => commits.push(rows))
+    await refresh()
+    response = { data: "invalid" }
+    await refresh()
+    response = { data: [], error: new Error("offline") }
+    await refresh()
+    response = { data: [] }
+    await refresh()
+    expect(commits).toEqual([[]])
   })
 })
