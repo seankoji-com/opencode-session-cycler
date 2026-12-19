@@ -311,6 +311,22 @@ describe("kv key", () => {
 })
 
 describe("session loader", () => {
+  test("a throwing setter does not reject the refresh or prevent recovery", async () => {
+    const commits: CyclerSession[][] = []
+    let attempts = 0
+    const refresh = createSessionLoader(
+      async () => ({ data: [s("fresh", 1)] }),
+      (rows) => {
+        if (++attempts === 1) throw new Error("setter failed")
+        commits.push(rows)
+      },
+    )
+    await refresh()
+    expect(commits).toEqual([])
+    await refresh()
+    expect(commits).toEqual([[s("fresh", 1)]])
+  })
+
   test("a stale rejection cannot invalidate a newer request", async () => {
     const pending: Array<{ resolve: (value: { data: CyclerSession[] }) => void; reject: (error: Error) => void }> = []
     const commits: CyclerSession[][] = []

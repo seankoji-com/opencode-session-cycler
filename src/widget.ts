@@ -227,14 +227,13 @@ export function createSessionLoader(
   let latest = 0
   return async () => {
     const request = ++latest
-    let response
     try {
-      response = await load()
+      const response = await load()
+      if (request === latest && response?.error == null && Array.isArray(response?.data)) {
+        commit(response.data)
+      }
     } catch {
-      return
-    }
-    if (request === latest && response?.error == null && Array.isArray(response?.data)) {
-      commit(response.data)
+      // Sidebar refreshes run without an awaiting caller. Contain load and setter failures.
     }
   }
 }
