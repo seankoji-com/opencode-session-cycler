@@ -24,6 +24,7 @@
     "dist"
   ],
   "scripts": {
+    "lint:fast": "eslint . --cache --cache-strategy content --cache-location node_modules/.cache/eslint",
     "test": "bun test",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
